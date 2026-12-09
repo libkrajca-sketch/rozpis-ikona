@@ -66,10 +66,20 @@
   // Appka (vnořená stránka Googlu) posílá: {rozpis:1, typ:'push-init'|'push-ask', appId} a {rozpis:1, typ:'badge', n}.
   // Zpět dostane {rozpis:1, typ:'push-stav', stav, sub}. Povolení musí odklepnout člověk přímo tady (iOS).
   var KDO = 'spravce', zdroj = null, osPripraven = null;
-  function stav(st) {
-    var sub = false;
-    try { sub = !!(window.OneSignal && OneSignal.User && OneSignal.User.PushSubscription.optedIn); } catch (e) {}
-    if (zdroj) try { zdroj.source.postMessage({ rozpis: 1, typ: 'push-stav', stav: st, sub: sub }, zdroj.origin); } catch (e) {}
+  function stav(st, chyba) {
+    var sub = false, id = '';
+    try { sub = !!(window.OneSignal && OneSignal.User && OneSignal.User.PushSubscription.optedIn); id = OneSignal.User.PushSubscription.id || ''; } catch (e) {}
+    if (zdroj) try { zdroj.source.postMessage({ rozpis: 1, typ: 'push-stav', stav: st, sub: sub && !!id, chyba: chyba ? String(chyba && chyba.message || chyba).slice(0, 200) : '' }, zdroj.origin); } catch (e) {}
+  }
+  // povoleno v iPhonu, ale ještě nepřihlášeno v OneSignal → přihlásit (bez dalšího dotazu)
+  function prihlas(OS) {
+    var p = OS.User.PushSubscription.optedIn && OS.User.PushSubscription.id ? Promise.resolve() : OS.User.PushSubscription.optIn();
+    return p.then(function () { return OS.login(KDO); }).then(function () {
+      // přihlášení do OneSignal chvíli trvá – počkat na ID odběru (max ~8 s)
+      return new Promise(function (ok) {
+        var n = 0, t = setInterval(function () { if (OS.User.PushSubscription.id || ++n > 16) { clearInterval(t); ok(); } }, 500);
+      });
+    });
   }
   function zakladniStav() {
     if (!plocha) return 'ne-plocha';
@@ -86,7 +96,7 @@
       OneSignalDeferred.push(function (OS) {
         return OS.init({ appId: appId, serviceWorkerPath: 'rozpis-ikona/OneSignalSDKWorker.js',
           serviceWorkerParam: { scope: '/rozpis-ikona/' }, notifyButton: { enable: false }, autoResubscribe: true })
-          .then(function () { return Notification.permission === 'granted' ? OS.login(KDO) : null; })
+          .then(function () { return Notification.permission === 'granted' ? prihlas(OS) : null; })
           .then(function () { ok(OS); }, ko);
       });
     });
@@ -105,7 +115,7 @@
       stav(zs);
       if (zs === 'ne-plocha' || zs === 'nepodporuje' || !d.appId) return;
       try { localStorage.setItem('rozpisOS', d.appId); } catch (x) {}
-      nactiOS(d.appId).then(function () { stav(Notification.permission); }, function () { stav('chyba'); });
+      nactiOS(d.appId).then(function () { stav(Notification.permission); }, function (er) { osPripraven = null; stav('chyba', er); });
     }
     if (d.typ === 'push-ask') {
       if (zs === 'ne-plocha' || zs === 'nepodporuje') return stav(zs);
@@ -122,9 +132,8 @@
     p.then(function (perm) {
       if (perm !== 'granted') return stav(perm);
       var appId = ''; try { appId = localStorage.getItem('rozpisOS') || ''; } catch (x) {}
-      return nactiOS(appId).then(function (OS) {
-        return OS.User.PushSubscription.optIn().then(function () { return OS.login(KDO); });
-      }).then(function () { stav('granted'); }, function () { stav('chyba'); });
+      return nactiOS(appId).then(function (OS) { return prihlas(OS); })
+        .then(function () { stav('granted'); }, function (er) { osPripraven = null; stav('chyba', er); });
     });
   };
 </script>
