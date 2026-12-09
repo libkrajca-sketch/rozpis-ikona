@@ -11,6 +11,7 @@
 <meta name="theme-color" content="#182233">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
 <style>
   html,body{margin:0;height:100%;background:#182233;color:#e8ecf3;font:16px -apple-system,system-ui,sans-serif}
   #app{position:fixed;left:0;right:0;top:0;bottom:env(safe-area-inset-bottom);width:100%;height:calc(100% - env(safe-area-inset-bottom));border:0;visibility:hidden;background:#182233}
@@ -18,6 +19,11 @@
   #info img{width:96px;height:96px;border-radius:22px}
   #info b{color:#f0a92e}
   a{color:#f0a92e}
+  #push{position:fixed;inset:0;z-index:5;display:none;align-items:center;justify-content:center;background:rgba(10,14,22,.72);padding:24px;box-sizing:border-box}
+  #push div{background:#22304a;border-radius:16px;padding:22px;max-width:340px;text-align:center}
+  #push button{display:block;width:100%;margin-top:12px;border:0;border-radius:12px;padding:13px;font:600 16px -apple-system,system-ui,sans-serif}
+  #pushOk{background:#f0a92e;color:#182233}
+  #pushX{background:transparent;color:#e8ecf3}
 </style>
 </head>
 <body>
@@ -25,17 +31,22 @@
   <img src="apple-touch-icon.png" alt="">
   <div id="txt">Načítám…</div>
 </div>
+<div id="push"><div><b style="font-size:18px">Upozornění z Rozpisu</b><p style="margin:10px 0 0;opacity:.85">Denní report, zítřejší akce a chyby automatiky ti přijdou jako upozornění.</p><button id="pushOk">Povolit upozornění</button><button id="pushX">Teď ne</button></div></div>
 <iframe id="app" title="Rozpis" allow="clipboard-write; web-share"></iframe>
 <script>
-  // Adresa appky (Apps Script) – klíč se bere z odkazu ?k=… (je jen v ikoně na ploše, ne tady na GitHubu)
+  // Adresa appky (Apps Script) – klíč se bere z odkazu ?k=… (je jen v ikoně na ploše, ne tady na GitHubu).
+  // Klíč si stránka pamatuje v telefonu: upozornění otevírá appku bez klíče v odkazu (?o=1).
   var APP = "https://script.google.com/macros/s/AKfycbxmpJthHdw8vqOJO0xcGr_X5_Ok6CtJbPWGOV3h0k4u4uZSp0YB1hwp589dm-eDE9Jx/exec";
-  var k = new URLSearchParams(location.search).get('k');
+  var q = new URLSearchParams(location.search);
+  var k = q.get('k');
+  try { if (k) localStorage.setItem('rozpisK', k); else k = localStorage.getItem('rozpisK'); } catch (e) {}
   var plocha = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   var txt = document.getElementById('txt');
+  var f = document.getElementById('app');
   if (!k) {
     txt.innerHTML = 'Chybí klíč.<br>Odkaz s klíčem vytvoříš v tabulce:<br><b>Rozpis → Appka: nový klíč</b>.';
   } else if (plocha) {
-    var f = document.getElementById('app'), url = APP + '?k=' + encodeURIComponent(k), hotovo = false;
+    var url = APP + '?k=' + encodeURIComponent(k) + (q.get('o') === '1' ? '&o=1' : ''), hotovo = false;
     // Appku ukázat hned, jak je stránka v rámu – nečekat na načtení všech souborů (písma apod.),
     // na iPadu to umělo trvat i desítky sekund. Appka má vlastní „Načítám…“.
     var ukaz = function () {
@@ -50,6 +61,72 @@
     txt.innerHTML = 'Teď dej <b>Sdílet → Přidat na plochu</b>.<br><br>Appku pak otevírej ikonou z plochy –<br>poběží na celou obrazovku.<br><br>' +
       '<a href="' + APP + '?k=' + encodeURIComponent(k) + '">nebo otevřít teď v prohlížeči</a>';
   }
+
+  // ---------- upozornění (OneSignal) ----------
+  // Appka (vnořená stránka Googlu) posílá: {rozpis:1, typ:'push-init'|'push-ask', appId} a {rozpis:1, typ:'badge', n}.
+  // Zpět dostane {rozpis:1, typ:'push-stav', stav, sub}. Povolení musí odklepnout člověk přímo tady (iOS).
+  var KDO = 'spravce', zdroj = null, osPripraven = null;
+  function stav(st) {
+    var sub = false;
+    try { sub = !!(window.OneSignal && OneSignal.User && OneSignal.User.PushSubscription.optedIn); } catch (e) {}
+    if (zdroj) try { zdroj.source.postMessage({ rozpis: 1, typ: 'push-stav', stav: st, sub: sub }, zdroj.origin); } catch (e) {}
+  }
+  function zakladniStav() {
+    if (!plocha) return 'ne-plocha';
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) return 'nepodporuje';
+    return Notification.permission;
+  }
+  function nactiOS(appId) {
+    if (osPripraven) return osPripraven;
+    osPripraven = new Promise(function (ok, ko) {
+      window.OneSignalDeferred = window.OneSignalDeferred || [];
+      var s = document.createElement('script');
+      s.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js'; s.defer = true; s.onerror = ko;
+      document.head.appendChild(s);
+      OneSignalDeferred.push(function (OS) {
+        return OS.init({ appId: appId, serviceWorkerPath: 'rozpis-ikona/OneSignalSDKWorker.js',
+          serviceWorkerParam: { scope: '/rozpis-ikona/' }, notifyButton: { enable: false }, autoResubscribe: true })
+          .then(function () { return Notification.permission === 'granted' ? OS.login(KDO) : null; })
+          .then(function () { ok(OS); }, ko);
+      });
+    });
+    return osPripraven;
+  }
+  window.addEventListener('message', function (e) {
+    var d = e.data || {};
+    if (!d.rozpis || !/(^|\.)googleusercontent\.com$/.test(new URL(e.origin).hostname)) return;
+    zdroj = { source: e.source, origin: e.origin };
+    if (d.typ === 'badge') {
+      try { if (navigator.setAppBadge) { if (d.n) navigator.setAppBadge(d.n); else navigator.clearAppBadge(); } } catch (x) {}
+      return;
+    }
+    var zs = zakladniStav();
+    if (d.typ === 'push-init') {
+      stav(zs);
+      if (zs === 'ne-plocha' || zs === 'nepodporuje' || !d.appId) return;
+      try { localStorage.setItem('rozpisOS', d.appId); } catch (x) {}
+      nactiOS(d.appId).then(function () { stav(Notification.permission); }, function () { stav('chyba'); });
+    }
+    if (d.typ === 'push-ask') {
+      if (zs === 'ne-plocha' || zs === 'nepodporuje') return stav(zs);
+      try { if (d.appId) localStorage.setItem('rozpisOS', d.appId); } catch (x) {}
+      nactiOS(d.appId);
+      document.getElementById('push').style.display = 'flex';
+    }
+  });
+  document.getElementById('pushX').onclick = function () { document.getElementById('push').style.display = 'none'; };
+  document.getElementById('pushOk').onclick = function () {
+    document.getElementById('push').style.display = 'none';
+    // povolení hned v reakci na klepnutí (iOS jinak okno neukáže)
+    var p = Notification.requestPermission();
+    p.then(function (perm) {
+      if (perm !== 'granted') return stav(perm);
+      var appId = ''; try { appId = localStorage.getItem('rozpisOS') || ''; } catch (x) {}
+      return nactiOS(appId).then(function (OS) {
+        return OS.User.PushSubscription.optIn().then(function () { return OS.login(KDO); });
+      }).then(function () { stav('granted'); }, function () { stav('chyba'); });
+    });
+  };
 </script>
 </body>
 </html>
